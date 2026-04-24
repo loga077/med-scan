@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>MedScan — Slice viewer + GradCAM</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-800">
+  <div class="max-w-6xl mx-auto p-8">
+    <header class="mb-6">
+      <h1 class="text-3xl font-semibold">MedScan — Slice viewer + GradCAM</h1>
+      <p class="text-sm text-slate-600">Upload a 3D scan (.npy) or single image; view slices and GradCAM per slice.</p>
+    </header>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <!-- Left column: controls -->
+      <div class="bg-white rounded-xl shadow p-6">
+        <h2 class="text-lg font-medium mb-3">Upload</h2>
+        <input id="fileInput" type="file" accept=".png,.jpg,.jpeg,.npy" class="mb-3 w-full"/>
+        <div id="fileMeta" class="text-sm text-slate-500 mb-3">No file selected</div>
+
+        <button id="detectBtn" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2 rounded-lg font-medium mb-3">
+          Let's Detect
+        </button>
+
+        <div id="status" class="text-sm text-slate-500 mb-3">Ready</div>
+
+        <div class="mb-4">
+          <label class="text-sm text-slate-600">Threshold</label>
+          <input id="thr" type="range" min="0" max="1" step="0.01" value="0.50" class="w-full mt-2"/>
+          <div id="thrVal" class="text-sm text-slate-600 mt-1">0.50</div>
+        </div>
+
+        <hr class="my-4" />
+        <h3 class="text-md font-medium mb-2">Update Model (add labeled sample)</h3>
+        <input id="updateFile" type="file" accept=".npy,.png,.jpg" class="mb-2 w-full"/>
+        <label class="text-sm text-slate-600">Label:</label>
+        <select id="updateLabel" class="w-full mb-3 p-2 border rounded">
+          <option value="1">Positive (1)</option>
+          <option value="0">Negative (0)</option>
+        </select>
+        <button id="updateBtn" class="w-full bg-amber-600 hover:bg-amber-700 text-white py-2 rounded mb-2">Upload & Update Model</button>
+        <div id="updateStatus" class="text-sm text-slate-500 mb-4">No update in progress</div>
+
+        <hr class="my-4" />
+        <h3 class="text-md font-medium mb-2">Export</h3>
+        <button id="genPdfBtn" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-2 rounded">Generate PDF Report</button>
+        <div id="pdfStatus" class="text-sm text-slate-500 mt-2">PDF will include prediction, slices, GradCAM and a risk plot</div>
+
+        <div class="mt-4">
+          <button id="downloadGrad" class="bg-sky-600 hover:bg-sky-700 text-white py-2 px-4 rounded w-full">Download current overlay</button>
+        </div>
+      </div>
+
+      <!-- Middle / Right: results -->
+      <div class="lg:col-span-2 bg-white rounded-xl shadow p-6">
+        <h2 class="text-lg font-medium mb-3">Results</h2>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <div class="text-sm text-slate-500">Uploaded slice</div>
+            <div class="mt-2 bg-black p-2 rounded">
+              <img id="resUploaded" class="w-full h-auto max-h-[360px] object-contain bg-black" alt="uploaded slice"/>
+            </div>
+          </div>
+
+          <div>
+            <div class="text-sm text-slate-500">GradCAM overlay</div>
+            <div class="mt-2 bg-black p-2 rounded">
+              <img id="resGradcam" class="w-full h-auto max-h-[360px] object-contain bg-black" alt="gradcam overlay"/>
+            </div>
+          </div>
+        </div>
+
+        <div class="mt-4 flex items-center justify-between">
+          <div>
+            <div class="text-sm text-slate-500">Prediction</div>
+            <div id="probText" class="text-2xl font-semibold mt-1">—</div>
+            <div id="predLabel" class="text-sm text-slate-600 mt-1"></div>
+          </div>
+
+          <div class="text-right">
+            <div class="text-sm text-slate-500">Slice index</div>
+            <input id="sliceSlider" type="range" min="0" max="0" step="1" value="0" class="w-48" />
+            <div id="sliceIdx" class="text-sm text-slate-600 mt-1">—</div>
+          </div>
+        </div>
+
+        <div class="mt-4 text-xs text-slate-500">
+          Server API: <code>/predict</code> (POST). Expected JSON (multi-slice):<br>
+          <pre class="bg-slate-100 p-2 rounded max-w-full overflow-x-auto">{
+  "prob": 0.58,
+  "pred": 1,
+  "uploaded_slices": ["data:image/png;base64,...", ...],
+  "gradcam_slices": ["data:image/png;base64,...", ...]
+}</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+/* ------- helper state & UI functions ------- */
+const fileInput = document.getElementById('fileInput');
+const fileMeta = document.getElementById('fileMeta');
+const detectBtn = document.getElementById('detectBtn');
+const status = document.getElementById('status');
+const thr = document.getElementById('thr');
+const thrVal = document.getElementById('thrVal');
+const resUploaded = document.getElementById('resUploaded');
+const resGradcam = document.getElementById('resGradcam');
+const probText = document.getElementById('probText');
+const predLabel = document.getElementById('predLabel');
+const downloadGrad = document.getElementById('downloadGrad');
+const sliceSlider = document.getElementById('sliceSlider');
+const sliceIdx = document.getElementById('sliceIdx');
+const updateFile = document.getElementById('updateFile');
+const updateLabel = document.getElementById('updateLabel');
+const updateBtn = document.getElementById('updateBtn');
+const updateStatus = document.getElementById('updateStatus');
+const genPdfBtn = document.getElementById('genPdfBtn');
+const pdfStatus = document.getElementById('pdfStatus');
+
+let chosenFile = null;
+let lastResponse = null;
+let currentSlice = 0;
+
+fileInput.addEventListener('change', (e) => {
+  chosenFile = e.target.files[0] || null;
+  fileMeta.textContent = chosenFile ? `Selected: ${chosenFile.name} (${Math.round(chosenFile.size/1024)} KB)` : 'No file selected';
+});
+
+// clamp prob with fallback
+function clampProb(p) {
+  if (typeof p === 'number' && Number.isFinite(p)) return Math.max(0, Math.min(1, p));
+  return null;
+}
+
+function showPrediction(prob) {
+  if (prob === null || prob === undefined || Number.isNaN(prob)) {
+    probText.textContent = '—';
+    predLabel.textContent = '';
+    return;
+  }
+  const pct = (prob * 100).toFixed(2);
+  const pred = prob >= parseFloat(thr.value);
+  probText.textContent = `${pct}%`;
+  predLabel.textContent = pred ? 'POSITIVE' : 'NEGATIVE';
+}
+
+// slider helper — set lastResponse + configure slider
+function ui_setLastResponse(obj) {
+  lastResponse = obj || { uploaded_slices: [], gradcam_slices: [] };
+  const n = Math.max((lastResponse.uploaded_slices||[]).length, (lastResponse.gradcam_slices||[]).length, 1);
+  sliceSlider.min = 0;
+  sliceSlider.max = Math.max(0, n-1);
+  sliceSlider.step = 1;
+  sliceSlider.value = 0;
+  sliceSlider.disabled = (n <= 1);
+  setSliceIndex(0);
+}
+
+function setSliceIndex(i) {
+  currentSlice = i;
+  sliceSlider.value = i;
+  sliceIdx.textContent = `#${i}`;
+  if (!lastResponse) return;
+  const up = lastResponse.uploaded_slices || [];
+  const gc = lastResponse.gradcam_slices || [];
+  if (up.length > 0) {
+    resUploaded.src = up[Math.min(i, up.length-1)];
+  } else {
+    resUploaded.src = '';
+  }
+  if (gc.length > 0) {
+    resGradcam.src = gc[Math.min(i, gc.length-1)];
+    downloadGrad.disabled = false;
+  } else {
+    resGradcam.src = '';
+    downloadGrad.disabled = true;
+  }
+}
+
+sliceSlider.addEventListener('input', (e) => {
+  const v = parseInt(e.target.value || 0);
+  setSliceIndex(v);
+});
+
+// threshold UI
+thr.addEventListener('input', () => {
+  thrVal.textContent = parseFloat(thr.value).toFixed(2);
+  if (lastResponse && typeof lastResponse.prob !== 'undefined') showPrediction(lastResponse.prob);
+});
+thrVal.textContent = parseFloat(thr.value).toFixed(2);
+
+// download current overlay
+downloadGrad.addEventListener('click', () => {
+  if (!lastResponse) return alert('No result to download');
+  const gc = lastResponse.gradcam_slices || (lastResponse.gradcam_base64 ? [lastResponse.gradcam_base64] : []);
+  if (!gc || gc.length === 0) return alert('No GradCAM image available');
+  const dataUrl = gc[Math.min(currentSlice, gc.length-1)];
+  const a = document.createElement('a');
+  a.href = dataUrl;
+  a.download = 'gradcam_overlay.png';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+});
+
+// ---------- /predict call ----------
+detectBtn.addEventListener('click', async () => {
+  if (!chosenFile) { status.textContent = 'Pick a file first.'; return; }
+  status.textContent = 'Uploading and running inference...';
+  detectBtn.disabled = true;
+
+  const form = new FormData();
+  form.append('file', chosenFile);
+
+  try {
+    const resp = await fetch('/predict', { method: 'POST', body: form });
+    if (!resp.ok) {
+      const txt = await resp.text();
+      status.textContent = 'Server error: ' + txt;
+      detectBtn.disabled = false;
+      return;
+    }
+    const j = await resp.json();
+
+    // normalize keys
+    const prob = ('prob' in j) ? j.prob : (j.probability ?? (j.p ?? null));
+    const pred = ('pred' in j) ? j.pred : (j.prediction ?? (prob>=0.5 ? 1 : 0));
+    const uploaded_slices = j.uploaded_slices || (j.uploaded_preview ? [j.uploaded_preview] : []);
+    const gradcam_slices = j.gradcam_slices || (j.gradcam_base64 ? [j.gradcam_base64] : []);
+
+    // fallback for non-npy local preview
+    if ((!uploaded_slices || uploaded_slices.length===0) && chosenFile && !chosenFile.name.toLowerCase().endsWith('.npy')) {
+      uploaded_slices = [URL.createObjectURL(chosenFile)];
+      // revoke later
+      setTimeout(()=> URL.revokeObjectURL(uploaded_slices[0]), 60000);
+    }
+
+    const normResp = { prob: Number(prob), pred: Number(pred), uploaded_slices, gradcam_slices };
+    ui_setLastResponse(normResp);
+    showPrediction(normResp.prob);
+    status.textContent = 'Done';
+    detectBtn.disabled = false;
+  } catch (err) {
+    console.error(err);
+    status.textContent = 'Request failed: ' + err.message;
+    detectBtn.disabled = false;
+  }
+});
+
+// ---------- update_model wiring ----------
+updateBtn.addEventListener('click', async () => {
+  const f = updateFile.files[0];
+  if (!f) { updateStatus.textContent = 'Choose a file to upload.'; return; }
+  const lbl = updateLabel.value;
+  updateStatus.textContent = 'Uploading update...';
+  updateBtn.disabled = true;
+  const fd = new FormData();
+  fd.append('file', f);
+  fd.append('label', lbl);
+  try {
+    const r = await fetch('/update_model', { method:'POST', body: fd });
+    const j = await r.json();
+    if (!r.ok) updateStatus.textContent = 'Update error: ' + (j.error || r.statusText);
+    else updateStatus.textContent = 'Update saved: ' + (j.msg || 'ok');
+  } catch (err) {
+    updateStatus.textContent = 'Request failed: ' + err.message;
+  }
+  updateBtn.disabled = false;
+});
+
+// ---------- generate PDF wiring ----------
+genPdfBtn.addEventListener('click', async () => {
+  if (!lastResponse) { pdfStatus.textContent = 'No prediction available to include.'; return; }
+  pdfStatus.textContent = 'Generating PDF...';
+  genPdfBtn.disabled = true;
+  try {
+    const payload = {
+      prob: lastResponse.prob,
+      pred: lastResponse.pred,
+      uploaded_slices: lastResponse.uploaded_slices || [],
+      gradcam_slices: lastResponse.gradcam_slices || []
+    };
+    const resp = await fetch('/generate_report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!resp.ok) {
+      const txt = await resp.text();
+      pdfStatus.textContent = 'PDF error: ' + txt;
+      genPdfBtn.disabled = false;
+      return;
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'medscan_report.pdf';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    pdfStatus.textContent = 'PDF downloaded';
+  } catch (err) {
+    pdfStatus.textContent = 'PDF generation failed: ' + err.message;
+  }
+  genPdfBtn.disabled = false;
+});
+
+// initial UI
+probText.textContent = '—';
+predLabel.textContent = '';
+sliceIdx.textContent = '—';
+</script>
+</body>
+</html>

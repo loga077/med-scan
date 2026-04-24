@@ -1,0 +1,10 @@
+{
+  "input": "data\\processed\\study_0001.npy",
+  "model": "experiments_resnet3d\\run_20251208_132611\\best_model.pt",
+  "probability": 0.5005007982254028,
+  "label": 1,
+  "threshold": 0.5,
+  "gradcam": "output\\heatmap.png",
+  "gradcam_layer": "layer4",
+  "notes": "Tolerant load; Grad-CAM may be null if layer mismatch or hook failure."
+}

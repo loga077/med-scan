@@ -1,0 +1,10 @@
+{
+  "input": "data\\processed\\study_0001.npy",
+  "model": "experiments_resnet3d\\run_20251208_132611\\best_model.pt",
+  "probability": 0.5861648917198181,
+  "label": 1,
+  "threshold": 0.5,
+  "gradcam": null,
+  "gradcam_layer": null,
+  "notes": "Model loaded with tolerant partial-loading heuristics; check matching architecture for full fidelity."
+}
