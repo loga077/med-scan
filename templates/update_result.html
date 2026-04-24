@@ -1,0 +1,18 @@
+<!-- templates/update_result.html -->
+<!doctype html>
+<html>
+<head><script src="https://cdn.tailwindcss.com"></script></head>
+<body class="p-6 bg-slate-50">
+  <div class="max-w-3xl mx-auto bg-white p-6 rounded shadow">
+    {% if success %}
+      <h2 class="text-lg font-semibold text-green-700">Training finished & model updated</h2>
+    {% else %}
+      <h2 class="text-lg font-semibold text-red-700">Training failed / not updated</h2>
+    {% endif %}
+    <pre class="mt-4 bg-slate-100 p-3 text-sm">{{ log }}</pre>
+    <div class="mt-4">
+      <a href="/" class="text-sm bg-slate-100 p-2 rounded">Home</a>
+    </div>
+  </div>
+</body>
+</html>

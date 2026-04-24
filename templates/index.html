@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>MedScan — Slice viewer + GradCAM</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-800">
+  <div class="max-w-5xl mx-auto p-6">
+    <header class="mb-6">
+      <h1 class="text-3xl font-semibold">MedScan — Slice viewer + GradCAM</h1>
+      <p class="text-sm text-slate-600 mt-1">Upload a 3D scan (.npy) or single image; view slices and GradCAM per slice.</p>
+    </header>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <!-- Upload column -->
+      <div class="lg:col-span-1 bg-white rounded-xl shadow p-6">
+        <h2 class="text-lg font-medium mb-3">Upload</h2>
+        <input id="fileInput" type="file" accept=".npy,.png,.jpg,.jpeg" class="mb-4 w-full"/>
+        <div id="fileInfo" class="text-sm text-slate-500 mb-3"></div>
+        <button id="detectBtn" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2 rounded-lg font-medium">
+          Let's Detect
+        </button>
+
+        <div id="status" class="mt-4 text-sm text-slate-500"></div>
+
+        <div class="mt-4">
+          <label class="text-sm text-slate-500">Threshold</label>
+          <input id="thr" type="range" min="0" max="1" step="0.01" value="0.5" class="w-full mt-2"/>
+          <div class="flex items-center justify-between">
+            <div id="thrVal" class="text-sm text-slate-600">0.50</div>
+            <div id="predLabel" class="text-sm font-semibold">—</div>
+          </div>
+        </div>
+
+        <div class="mt-4">
+          <button id="downloadCurrent" class="bg-sky-600 hover:bg-sky-700 text-white py-2 px-4 rounded">Download current overlay</button>
+        </div>
+      </div>
+
+      <!-- Main viewer -->
+      <div class="lg:col-span-2 bg-white rounded-xl shadow p-6">
+        <h2 class="text-lg font-medium mb-3">Results</h2>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <div class="text-sm text-slate-500 mb-2">Uploaded slice</div>
+            <div class="border rounded overflow-hidden bg-black">
+              <img id="mainUploaded" src="" alt="uploaded slice" class="w-full h-auto object-contain"/>
+            </div>
+          </div>
+          <div>
+            <div class="text-sm text-slate-500 mb-2">GradCAM overlay</div>
+            <div class="border rounded overflow-hidden bg-black">
+              <img id="mainGradcam" src="" alt="gradcam overlay" class="w-full h-auto object-contain"/>
+            </div>
+          </div>
+        </div>
+
+        <!-- slice slider -->
+        <div id="sliceControls" class="mt-4 hidden">
+          <div class="flex items-center justify-between mb-2">
+            <div class="text-sm text-slate-500">Slice: <span id="sliceIdx">0</span>/<span id="sliceCount">0</span></div>
+            <div class="text-sm text-slate-500">Use slider or click thumbnails</div>
+          </div>
+          <input id="sliceSlider" type="range" min="0" max="0" step="1" value="0" class="w-full"/>
+          <div id="thumbs" class="mt-3 grid grid-cols-6 gap-2 overflow-x-auto"></div>
+        </div>
+
+      </div>
+    </div>
+
+    <footer class="mt-6 text-sm text-slate-500">
+      Server API: <code>/predict</code> (POST). Multi-slice response format expected:
+      <pre class="text-xs bg-slate-100 p-2 rounded mt-2">{
+  "prob": 0.58,
+  "pred": 1,
+  "uploaded_slices": ["data:image/png;base64,...", ...],
+  "gradcam_slices": ["data:image/png;base64,...", ...]
+}</pre>
+      Backwards-compatible single-slice fields also supported: <code>gradcam_base64</code>, <code>uploaded_preview</code>.
+    </footer>
+  </div>
+
+<script>
+  const fileInput = document.getElementById('fileInput');
+  const detectBtn = document.getElementById('detectBtn');
+  const status = document.getElementById('status');
+  const fileInfo = document.getElementById('fileInfo');
+  const thr = document.getElementById('thr');
+  const thrVal = document.getElementById('thrVal');
+  const predLabel = document.getElementById('predLabel');
+
+  const mainUploaded = document.getElementById('mainUploaded');
+  const mainGradcam = document.getElementById('mainGradcam');
+
+  const sliceControls = document.getElementById('sliceControls');
+  const sliceSlider = document.getElementById('sliceSlider');
+  const sliceIdx = document.getElementById('sliceIdx');
+  const sliceCount = document.getElementById('sliceCount');
+  const thumbs = document.getElementById('thumbs');
+
+  const downloadCurrent = document.getElementById('downloadCurrent');
+
+  let chosenFile = null;
+  let respData = null;
+  let currentIndex = 0;
+  let objectUrlsToRevoke = [];
+
+  fileInput.addEventListener('change', (e) => {
+    chosenFile = e.target.files[0];
+    if (!chosenFile) {
+      fileInfo.textContent = '';
+      return;
+    }
+    fileInfo.textContent = `Selected: ${chosenFile.name} (${(chosenFile.size/1024).toFixed(1)} KB)`;
+  });
+
+  thr.addEventListener('input', () => {
+    thrVal.textContent = parseFloat(thr.value).toFixed(2);
+    updatePredText();
+  });
+
+  function safeDataUrl(s) {
+    if (!s) return null;
+    if (typeof s !== 'string') return null;
+    if (s.startsWith('data:')) return s;
+    // If looks like base64 without prefix, add header
+    const stripped = s.replace(/\s+/g, '');
+    const looksLikeBase64 = /^[A-Za-z0-9+/=]+$/.test(stripped);
+    if (looksLikeBase64) return 'data:image/png;base64,' + stripped;
+    return null;
+  }
+
+  // NEW: set image src if valid; returns true if set
+  function setImgIfValid(imgEl, value) {
+    const url = safeDataUrl(value);
+    if (url) {
+      imgEl.src = url;
+      return true;
+    }
+    // clear src to avoid requests to "undefined"
+    imgEl.removeAttribute('src');
+    return false;
+  }
+
+  function updatePredText() {
+    if (!respData) {
+      predLabel.textContent = '—';
+      return;
+    }
+    const prob = Number(respData.prob);
+    const serverPred = (respData.pred === 0 || respData.pred === 1) ? respData.pred : null;
+    if (Number.isFinite(prob)) {
+      const displayProb = (prob*100).toFixed(1) + '%';
+      const predByProb = prob >= parseFloat(thr.value);
+      const label = (serverPred !== null) ? (serverPred ? 'POSITIVE' : 'NEGATIVE') : (predByProb ? 'POSITIVE' : 'NEGATIVE');
+      predLabel.textContent = `${displayProb} — ${label}`;
+    } else {
+      if (serverPred === 0 || serverPred === 1) {
+        predLabel.textContent = serverPred ? 'POSITIVE' : 'NEGATIVE';
+      } else {
+        predLabel.textContent = '—';
+      }
+    }
+  }
+
+  function showIndex(i) {
+    if (!respData) return;
+    currentIndex = i;
+    sliceIdx.textContent = i;
+    const uploadedArr = Array.isArray(respData.uploaded_slices) ? respData.uploaded_slices : null;
+    const gradArr = Array.isArray(respData.gradcam_slices) ? respData.gradcam_slices : null;
+
+    // uploaded image
+    if (uploadedArr && uploadedArr.length > 0) {
+      setImgIfValid(mainUploaded, uploadedArr[Math.min(i, uploadedArr.length-1)]);
+    } else if (respData.uploaded_preview) {
+      setImgIfValid(mainUploaded, respData.uploaded_preview);
+    } else {
+      if (chosenFile && !chosenFile.name.toLowerCase().endsWith('.npy')) {
+        // show local preview for image files if server didn't return uploaded_preview
+        const url = URL.createObjectURL(chosenFile);
+        objectUrlsToRevoke.push(url);
+        mainUploaded.src = url;
+        mainUploaded.onload = () => {
+          // revoke after a little while
+          setTimeout(() => URL.revokeObjectURL(url), 30000);
+        };
+      } else {
+        mainUploaded.removeAttribute('src');
+      }
+    }
+
+    // gradcam image
+    if (gradArr && gradArr.length > 0) {
+      setImgIfValid(mainGradcam, gradArr[Math.min(i, gradArr.length-1)]);
+    } else if (respData.gradcam_base64) {
+      setImgIfValid(mainGradcam, respData.gradcam_base64);
+    } else {
+      mainGradcam.removeAttribute('src');
+    }
+
+    // thumbnail highlighting
+    thumbs.querySelectorAll('img').forEach((n, idx) => {
+      if (idx === i) {
+        n.classList.add('ring-2', 'ring-emerald-500');
+      } else {
+        n.classList.remove('ring-2', 'ring-emerald-500');
+      }
+    });
+
+    updatePredText();
+  }
+
+  function buildThumbnails() {
+    thumbs.innerHTML = '';
+    const uploadedArr = Array.isArray(respData.uploaded_slices) ? respData.uploaded_slices : null;
+    if (!uploadedArr || uploadedArr.length === 0) return;
+    uploadedArr.forEach((dataUrl, i) => {
+      const img = document.createElement('img');
+      const url = safeDataUrl(dataUrl);
+      if (url) img.src = url;
+      img.className = 'w-full object-cover rounded cursor-pointer border';
+      img.style.width = '64px';
+      img.style.height = '64px';
+      img.style.objectFit = 'cover';
+      img.onclick = () => { sliceSlider.value = i; showIndex(i); };
+      const wrap = document.createElement('div');
+      wrap.className = 'w-16 h-16';
+      wrap.appendChild(img);
+      thumbs.appendChild(wrap);
+    });
+  }
+
+  downloadCurrent.addEventListener('click', () => {
+    if (!respData) return alert('No result available');
+    let url = null;
+    if (Array.isArray(respData.gradcam_slices) && respData.gradcam_slices.length > 0) url = respData.gradcam_slices[currentIndex];
+    else if (respData.gradcam_base64) url = respData.gradcam_base64;
+    const dataUrl = safeDataUrl(url);
+    if (!dataUrl) return alert('No gradcam available to download');
+
+    fetch(dataUrl).then(res => res.blob()).then(blob => {
+      const u = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = u;
+      a.download = `gradcam_slice_${currentIndex}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(u), 2000);
+    }).catch(err => alert('Download failed: ' + err));
+  });
+
+  sliceSlider.addEventListener('input', (e) => showIndex(Number(e.target.value)));
+
+  detectBtn.addEventListener('click', async () => {
+    if (!chosenFile) { status.textContent = 'Pick a file first'; return; }
+    detectBtn.disabled = true;
+    status.textContent = 'Uploading and running inference…';
+    sliceControls.classList.add('hidden');
+    mainUploaded.removeAttribute('src');
+    mainGradcam.removeAttribute('src');
+    thumbs.innerHTML = '';
+    respData = null;
+    currentIndex = 0;
+
+    // revoke any previously created object URLs
+    objectUrlsToRevoke.forEach(u => {
+      try { URL.revokeObjectURL(u); } catch(e) {}
+    });
+    objectUrlsToRevoke = [];
+
+    const form = new FormData();
+    form.append('file', chosenFile);
+    form.append('return_all_slices', '1');
+
+    try {
+      const res = await fetch('/predict', { method: 'POST', body: form });
+      if (!res.ok) {
+        const t = await res.text();
+        status.textContent = 'Server error: ' + t;
+        detectBtn.disabled = false;
+        return;
+      }
+      const j = await res.json();
+      respData = j;
+
+      // normalize possible non-data-prefixed base64 strings
+      if (respData.gradcam_base64 && !String(respData.gradcam_base64).startsWith('data:')) {
+        respData.gradcam_base64 = 'data:image/png;base64,' + String(respData.gradcam_base64).replace(/\s+/g,'');
+      }
+      if (respData.uploaded_preview && !String(respData.uploaded_preview).startsWith('data:')) {
+        respData.uploaded_preview = 'data:image/png;base64,' + String(respData.uploaded_preview).replace(/\s+/g,'');
+      }
+      if (Array.isArray(respData.gradcam_slices)) {
+        respData.gradcam_slices = respData.gradcam_slices.map(s => safeDataUrl(s));
+      }
+      if (Array.isArray(respData.uploaded_slices)) {
+        respData.uploaded_slices = respData.uploaded_slices.map(s => safeDataUrl(s));
+      }
+
+      const nUploaded = Array.isArray(respData.uploaded_slices) ? respData.uploaded_slices.length : 0;
+      const nGrad = Array.isArray(respData.gradcam_slices) ? respData.gradcam_slices.length : 0;
+      const n = Math.max(nUploaded, nGrad);
+
+      if (n > 0) {
+        sliceSlider.max = (n - 1);
+        sliceSlider.value = 0;
+        sliceIdx.textContent = '0';
+        sliceCount.textContent = n;
+        sliceControls.classList.remove('hidden');
+        buildThumbnails();
+        showIndex(0);
+      } else {
+        // single-slice fallback
+        if (!setImgIfValid(mainUploaded, respData.uploaded_preview) && chosenFile && !chosenFile.name.toLowerCase().endsWith('.npy')) {
+          const url = URL.createObjectURL(chosenFile);
+          objectUrlsToRevoke.push(url);
+          mainUploaded.src = url;
+          mainUploaded.onload = () => setTimeout(()=>URL.revokeObjectURL(url), 30000);
+        }
+        setImgIfValid(mainGradcam, respData.gradcam_base64);
+      }
+
+      updatePredText();
+      status.textContent = 'Done';
+      detectBtn.disabled = false;
+    } catch (err) {
+      console.error(err);
+      status.textContent = 'Request failed: ' + (err.message || err);
+      detectBtn.disabled = false;
+    }
+  });
+
+  // initial UI
+  thrVal.textContent = parseFloat(thr.value).toFixed(2);
+  predLabel.textContent = '—';
+</script>
+</body>
+</html>

@@ -1,0 +1,86 @@
+<!doctype html>
+<html>
+<head>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+
+<body class="bg-slate-100 p-6">
+
+<div class="max-w-4xl mx-auto bg-white p-6 rounded-xl shadow">
+
+    <!-- Title -->
+    <h1 class="text-2xl font-bold text-slate-800">Detection Result</h1>
+
+    <!-- Error Message -->
+    {% if error %}
+        <div class="mt-4 p-3 bg-red-100 text-red-700 rounded">
+            {{ error }}
+        </div>
+        <a href="/" class="mt-4 inline-block bg-slate-300 px-4 py-2 rounded">Back</a>
+        {% exit %}
+    {% endif %}
+
+    <!-- Prediction Section -->
+    <div class="mt-4">
+        <h2 class="text-xl font-semibold text-slate-700">Prediction Output</h2>
+
+        {% if prediction %}
+            <div class="bg-slate-50 p-4 rounded border mt-2">
+                <p><b>Model:</b> {{ prediction.model }}</p>
+                <p><b>Input File:</b> {{ prediction.input }}</p>
+                <p><b>Probability:</b> {{ prediction.probability }}</p>
+                <p><b>Label:</b> {{ prediction.label }}</p>
+                <p><b>Threshold:</b> {{ prediction.threshold }}</p>
+            </div>
+        {% else %}
+            <p class="text-red-600 mt-2">No prediction.json found.</p>
+        {% endif %}
+    </div>
+
+    <!-- Images Section -->
+    <div class="mt-6 grid grid-cols-1 md:grid-cols-3 gap-4">
+
+        {% if images.slice_mid.png %}
+        <div>
+            <h3 class="font-semibold mb-1">Middle Slice</h3>
+            <img src="{{ images['slice_mid.png'] }}" class="rounded shadow">
+        </div>
+        {% endif %}
+
+        {% if images.heatmap.png %}
+        <div>
+            <h3 class="font-semibold mb-1">Grad-CAM Heatmap</h3>
+            <img src="{{ images['heatmap.png'] }}" class="rounded shadow">
+        </div>
+        {% endif %}
+
+        {% if images.overlay.png %}
+        <div>
+            <h3 class="font-semibold mb-1">Overlay</h3>
+            <img src="{{ images['overlay.png'] }}" class="rounded shadow">
+        </div>
+        {% endif %}
+
+    </div>
+
+    <!-- Buttons -->
+    <div class="mt-8 flex flex-wrap gap-4">
+        <a href="/" class="bg-slate-300 text-slate-900 px-4 py-2 rounded shadow">
+            Back Home
+        </a>
+
+        <a href="{{ url_for('export_pdf', run_id=run_id) }}"
+           class="bg-green-600 text-white px-4 py-2 rounded shadow hover:bg-green-700">
+            Export PDF Report
+        </a>
+
+        <a href="{{ url_for('get_run_file', run_id=run_id, filename='prediction.json') }}"
+           class="bg-blue-600 text-white px-4 py-2 rounded shadow hover:bg-blue-700">
+            Download JSON
+        </a>
+    </div>
+
+</div>
+
+</body>
+</html>
